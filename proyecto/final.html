@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visualización de Redes Wi-Fi con ML</title>
+
+    <!-- Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+    <!-- Leaflet MarkerCluster -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.Default.css" />
+
+    <style>
+        body { margin: 0; font-family: Arial, sans-serif; }
+        #map { width: 100%; height: 100vh; }
+        #fileInput {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 1000;
+            background: white;
+            padding: 5px;
+            border-radius: 6px;
+            box-shadow: 0 0 5px #999;
+        }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+<input type="file" id="fileInput" accept=".json">
+
+<!-- Scripts -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster/dist/leaflet.markercluster.js"></script>
+
+<script>
+
+// =======================================
+//     IMPLEMENTACIÓN LIGERA DE DBSCAN
+// =======================================
+function dbscan(points, eps, minPts) {
+    let labels = new Array(points.length).fill(-1);
+    let clusterId = 0;
+
+    function distance(a, b) {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        return Math.sqrt(dx*dx + dy*dy);
+    }
+
+    function regionQuery(idx) {
+        let neighbors = [];
+        for (let i = 0; i < points.length; i++) {
+            if (distance(points[idx], points[i]) <= eps) {
+                neighbors.push(i);
+            }
+        }
+        return neighbors;
+    }
+
+    for (let i = 0; i < points.length; i++) {
+        if (labels[i] !== -1) continue;
+
+        let neighbors = regionQuery(i);
+
+        if (neighbors.length < minPts) {
+            labels[i] = -2; // ruido
+            continue;
+        }
+
+        labels[i] = clusterId;
+        let queue = [...neighbors];
+
+        while (queue.length > 0) {
+            let idxN = queue.pop();
+
+            if (labels[idxN] === -2) labels[idxN] = clusterId;
+            if (labels[idxN] !== -1) continue;
+
+            labels[idxN] = clusterId;
+
+            let neigh2 = regionQuery(idxN);
+            if (neigh2.length >= minPts) queue.push(...neigh2);
+        }
+
+        clusterId++;
+    }
+
+    return labels;
+}
+
+
+
+// =======================================
+//           MAPA LEAFLET
+// =======================================
+
+const map = L.map('map').setView([19.4326, -99.1332], 14);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap'
+}).addTo(map);
+
+function colorPorSeguridad(seg) {
+    if (seg.includes("WEP")) return "orange";
+    if (seg.includes("WPA") || seg.includes("PSK")) return "green";
+    return "red"; // abierta o desconocida
+}
+
+let markersCluster = L.markerClusterGroup();
+
+document.getElementById("fileInput").addEventListener("change", function(event) {
+    
+    const file = event.target.files[0];
+    if (!file) return;
+
+    markersCluster.clearLayers();
+
+    // Borrar círculos azules de clusters previos
+    map.eachLayer(layer => {
+        if (layer instanceof L.Circle) map.removeLayer(layer);
+    });
+
+    const reader = new FileReader();
+    reader.onload = function(e) {
+
+        try {
+            const jsonData = JSON.parse(e.target.result);
+
+            let bounds = [];
+
+            // Datos para el ML
+            let insecurePoints = [];
+            let latlonToInfo = [];
+
+            jsonData.forEach(item => {
+
+                const partes = item.value.trim().split(" ");
+                const ssid = partes[0] || "Desconocido";
+                const seguridad = partes[1] || "Desconocido";
+
+                const lat = item.latitude;
+                const lon = item.longitude;
+
+                bounds.push([lat, lon]);
+
+                // Crear marcador
+                const marker = L.circleMarker([lat, lon], {
+                    radius: 8,
+                    color: colorPorSeguridad(seguridad),
+                    fillColor: colorPorSeguridad(seguridad),
+                    fillOpacity: 0.8
+                });
+
+                marker.bindPopup(`
+                    <b>SSID:</b> ${ssid}<br>
+                    <b>Seguridad:</b> ${seguridad}<br>
+                    <b>Lat:</b> ${lat}<br>
+                    <b>Lon:</b> ${lon}<br>
+                    <b>Fecha:</b> ${item.created_at}
+                `);
+
+                markersCluster.addLayer(marker);
+
+                // Detectar redes inseguras
+                if (seguridad === "Open" || seguridad.includes("WEP")) {
+                    insecurePoints.push([lat, lon]);
+                    latlonToInfo.push({lat, lon, ssid, seguridad});
+                }
+
+            });
+
+            map.addLayer(markersCluster);
+
+            // =======================================
+            //         ANALIZA REDES INSEGURAS
+            // =======================================
+            if (insecurePoints.length >= 3) {
+
+                // eps ≈ 100m, minPts = 3
+                const labels = dbscan(insecurePoints, 0.001, 3);
+
+                let clusters = {};
+
+                labels.forEach((id, i) => {
+                    if (id >= 0) {
+                        if (!clusters[id]) clusters[id] = [];
+                        clusters[id].push(latlonToInfo[i]);
+                    }
+                });
+
+                // Dibujar clusters en el mapa
+                Object.keys(clusters).forEach(cid => {
+                    let grupo = clusters[cid];
+
+                    let avgLat = grupo.reduce((s, p) => s + p.lat, 0) / grupo.length;
+                    let avgLon = grupo.reduce((s, p) => s + p.lon, 0) / grupo.length;
+
+                    L.circle([avgLat, avgLon], {
+                        radius: 120,
+                        color: "blue",
+                        fillColor: "blue",
+                        fillOpacity: 0.25
+                    }).addTo(map)
+                    .bindPopup(`
+                        <b>CLUSTER DE REDES INSEGURAS</b><br>
+                        Redes: ${grupo.length}
+                    `);
+                });
+            }
+
+            // Ajuste de zoom automático
+            if (bounds.length === 1) {
+                map.setView(bounds[0], 16);
+            } else if (bounds.length > 1) {
+                map.fitBounds(bounds, { padding: [50, 50] });
+            }
+
+        } catch (err) {
+            alert("Error al leer el archivo JSON");
+        }
+    };
+
+    reader.readAsText(file);
+});
+
+</script>
+
+</body>
+</html>

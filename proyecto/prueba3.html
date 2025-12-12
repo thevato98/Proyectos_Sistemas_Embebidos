@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visualización de Redes Wi-Fi</title>
+
+    <!-- Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+    <!-- Leaflet MarkerCluster -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster/dist/MarkerCluster.Default.css" />
+
+    <style>
+        body { margin: 0; font-family: Arial, sans-serif; }
+        #map { width: 100%; height: 100vh; }
+        #fileInput {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 1000;
+            background: white;
+            padding: 5px;
+            border-radius: 6px;
+            box-shadow: 0 0 5px #999;
+        }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+<input type="file" id="fileInput" accept=".json">
+
+<!-- Scripts -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster/dist/leaflet.markercluster.js"></script>
+
+<script>
+    // Inicializar mapa
+    const map = L.map('map').setView([19.4326, -99.1332], 14); // Vista inicial CDMX
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '© OpenStreetMap'
+    }).addTo(map);
+
+    // Función para colores según seguridad
+    function colorPorSeguridad(seg) {
+        if (seg.includes("WEP")) return "orange";
+        if (seg.includes("WPA") || seg.includes("PSK")) return "green";
+        return "red"; // Redes abiertas o desconocidas
+    }
+
+    // *** CLUSTER DE MARCADORES ***
+    let markersCluster = L.markerClusterGroup();
+
+    // Manejar carga de archivo JSON
+    document.getElementById("fileInput").addEventListener("change", function(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+
+        markersCluster.clearLayers(); // Limpia marcadores previos
+
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            try {
+                const jsonData = JSON.parse(e.target.result);
+
+                let bounds = []; // Guardar todas las coordenadas para ajustar el mapa
+
+                jsonData.forEach(item => {
+                    const partes = item.value.trim().split(" ");
+                    const ssid = partes[0] || "Desconocido";
+                    const seguridad = partes[1] || "Desconocido";
+
+                    const lat = item.latitude;
+                    const lon = item.longitude;
+
+                    // Guardar coordenadas
+                    bounds.push([lat, lon]);
+
+                    const marker = L.circleMarker([lat, lon], {
+                        radius: 8,
+                        color: colorPorSeguridad(seguridad),
+                        fillColor: colorPorSeguridad(seguridad),
+                        fillOpacity: 0.8
+                    });
+
+                    marker.bindPopup(`
+                        <b>SSID:</b> ${ssid}<br>
+                        <b>Seguridad:</b> ${seguridad}<br>
+                        <b>Lat:</b> ${lat}<br>
+                        <b>Lon:</b> ${lon}<br>
+                        <b>Fecha:</b> ${item.created_at}
+                    `);
+
+                    markersCluster.addLayer(marker);
+                });
+
+                // Agregar cluster al mapa
+                map.addLayer(markersCluster);
+
+                // Ajustar el zoom automáticamente
+                if (bounds.length === 1) {
+                    map.setView(bounds[0], 16);
+                } else if (bounds.length > 1) {
+                    map.fitBounds(bounds, { padding: [50, 50] });
+                }
+
+            } catch (err) {
+                alert("Error al leer el archivo JSON");
+            }
+        };
+
+        reader.readAsText(file);
+    });
+</script>
+
+</body>
+</html>

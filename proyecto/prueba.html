@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visualización de Redes Wi‑Fi</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <style>
+        body { margin: 0; font-family: Arial, sans-serif; }
+        #map { width: 100%; height: 100vh; }
+        .info-box { position: absolute; top: 10px; left: 10px; background: white; padding: 10px; border-radius: 8px; box-shadow:0 0 5px #999; }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // Inicializar mapa
+        const map = L.map('map').setView([19.4326, -99.1332], 14); // CDMX
+
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© OpenStreetMap'
+        }).addTo(map);
+
+        // --- OPCIÓN A: OBTENER DATOS REALES DESDE ADAFRUIT IO POR HTTP ---
+// Reemplaza TU_USUARIO y TU_FEED por tus datos de Adafruit IO
+const AIO_USERNAME = "TU_USUARIO";
+const AIO_FEED = "TU_FEED"; // ejemplo: "wifi-data"
+const AIO_KEY = "AIO_KEY_AQUI";
+
+async function obtenerDatosAdafruit() {
+    const url = `https://io.adafruit.com/api/v2/${AIO_USERNAME}/feeds/${AIO_FEED}/data?limit=10`;
+
+    const respuesta = await fetch(url, {
+        headers: { "X-AIO-Key": AIO_KEY }
+    });
+
+    const datos = await respuesta.json();
+
+    // Se espera que cada valor venga como JSON dentro del campo 'value'
+    return datos.map(item => JSON.parse(item.value));
+}
+
+let redesWifi = [];
+
+
+        // Función para determinar color de marcador según nivel de señal
+        function colorPorSenal(s) {
+            if (s > -60) return 'green';
+            if (s > -75) return 'orange';
+            return 'red';
+        }
+
+        // Agregar marcadores
+        redesWifi.forEach(red => {
+            const marker = L.circleMarker([red.lat, red.lon], {
+                radius: 10,
+                color: colorPorSenal(red.senal),
+                fillColor: colorPorSenal(red.senal),
+                fillOpacity: 0.8
+            }).addTo(map);
+
+            marker.bindPopup(`
+                <b>SSID:</b> ${red.ssid}<br>
+                <b>Seguridad:</b> ${red.seguridad}<br>
+                <b>Señal:</b> ${red.senal} dBm
+            `);
+        });
+    </script>
+    <input type="file" id="fileInput" accept=".json" style="position:absolute;top:10px;left:10px;z-index:1000;background:white;padding:5px;border-radius:6px;">
+
+    <script>
+    document.getElementById("fileInput").addEventListener("change", function(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            try {
+                const jsonData = JSON.parse(e.target.result);
+
+                jsonData.forEach(item => {
+                    const partes = item.value.trim().split(" ");
+                    const ssid = partes[0] || "Desconocido";
+                    const seguridad = partes[1] || "Desconocido";
+
+                    const lat = item.latitude;
+                    const lon = item.longitude;
+
+                    function colorPorSeguridad(seg) {
+                        if (seg.includes("WEP")) return "orange";
+                        if (seg.includes("WPA") || seg.includes("PSK")) return "green";
+                        return "red";
+                    }
+
+                    const marker = L.circleMarker([lat, lon], {
+                        radius: 8,
+                        color: colorPorSeguridad(seguridad),
+                        fillColor: colorPorSeguridad(seguridad),
+                        fillOpacity: 0.8
+                    }).addTo(map);
+
+                    marker.bindPopup(`
+                        <b>SSID:</b> ${ssid}<br>
+                        <b>Seguridad:</b> ${seguridad}<br>
+                        <b>Lat:</b> ${lat}<br>
+                        <b>Lon:</b> ${lon}<br>
+                        <b>Fecha:</b> ${item.created_at}
+                    `);
+                });
+
+            } catch (err) {
+                alert("Error al leer el archivo JSON");
+            }
+        };
+
+        reader.readAsText(file);
+    });
+    </script>
+</body>
+</html>
